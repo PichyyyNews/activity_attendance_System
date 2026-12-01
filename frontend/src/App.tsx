@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, NavLink, Link, Outlet, Navigate } from 'react-router-dom';
 import axios from 'axios';
-import { Settings, LayoutDashboard, Calendar, Menu, X, ArrowRight, FileSpreadsheet, ClipboardCheck, Users, Plus, ShieldAlert, Clock } from 'lucide-react';
+import { Settings, LayoutDashboard, Calendar, Menu, X, ArrowRight, FileSpreadsheet, ClipboardCheck, Users, Plus, ShieldAlert, Clock, Contact } from 'lucide-react';
 
 // Set up global axios default header for Admin authorization
 const savedPin = sessionStorage.getItem('admin_pin');
@@ -13,6 +13,7 @@ import AdminSettings from './pages/admin/Settings';
 import AdminSessions from './pages/admin/Sessions';
 import AdminAttendanceList from './pages/admin/AttendanceList';
 import AdminStudents from './pages/admin/Students';
+import IndividualStudents from './pages/admin/IndividualStudents';
 import AdminSystemLogs from './pages/admin/SystemLogs';
 import AssemblyDashboard from './pages/admin/AssemblyDashboard';
 import AssemblySettings from './pages/admin/AssemblySettings';
@@ -252,6 +253,7 @@ function AdminLayout() {
       title: 'ข้อมูลกลาง',
       items: [
         { to: '/admin/students', label: 'รายชื่อนักเรียน', icon: Users },
+        { to: '/admin/individual', label: 'รายบุคคล', icon: Contact },
         { to: '/admin/systemlog', label: 'บันทึกระบบ', icon: ShieldAlert },
         { to: '/admin/settings', label: 'ตั้งค่าระบบกลาง', icon: Settings },
       ]
@@ -609,6 +611,7 @@ function App() {
             <Route index element={<AdminDashboard />} />
             <Route path="sessions" element={<AdminSessions />} />
             <Route path="students" element={<AdminStudents />} />
+            <Route path="individual" element={<IndividualStudents />} />
             <Route path="attendance" element={<AdminAttendanceList />} />
             <Route path="systemlog" element={<AdminSystemLogs />} />
             <Route path="logs" element={<Navigate to="/admin/systemlog" replace />} />

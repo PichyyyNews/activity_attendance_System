@@ -5345,6 +5345,451 @@ app.get('/api/assembly/rejections', (req, res) => {
   }
 });
 
+// ============================================================================
+// INDIVIDUAL STUDENT PROFILE & EDA ANALYTICS (รายบุคคล)
+// ============================================================================
+
+function getBangkokMinutesAndStr(isoStr?: string | null): { minutes: number | null; timeStr: string } {
+  if (!isoStr) return { minutes: null, timeStr: '-' };
+  try {
+    const dt = new Date(isoStr);
+    if (isNaN(dt.getTime())) return { minutes: null, timeStr: '-' };
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Bangkok',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(dt);
+    const h = parseInt(parts.find(p => p.type === 'hour')?.value || '0', 10);
+    const m = parseInt(parts.find(p => p.type === 'minute')?.value || '0', 10);
+    return {
+      minutes: h * 60 + m,
+      timeStr: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+    };
+  } catch {
+    return { minutes: null, timeStr: '-' };
+  }
+}
+
+function getStudentActiveDays(level: string | undefined, settings: any): number[] {
+  const activeDays = (settings?.active_days || '1,2,3,4,5').split(',').map((d: string) => parseInt(d.trim(), 10));
+  const activeDaysVoc = (settings?.active_days_voc || '1,3,5').split(',').map((d: string) => parseInt(d.trim(), 10));
+  const activeDaysDvoc = (settings?.active_days_dvoc || '2,4').split(',').map((d: string) => parseInt(d.trim(), 10));
+  const sLevel = (level || '').trim();
+  if (sLevel.startsWith('ปวช')) return activeDaysVoc;
+  if (sLevel.startsWith('ปวส')) return activeDaysDvoc;
+  return activeDays;
+}
+
+// GET /api/admin/individual-students
+app.get('/api/admin/individual-students', (req, res) => {
+  try {
+    const activeSem = getActiveSettings();
+    const academicYear = (req.query.academic_year as string) || activeSem.academic_year;
+    const term = (req.query.term as string) || activeSem.term;
+
+    const students = db.prepare(`
+      SELECT * FROM students
+      WHERE academic_year = ? AND term = ?
+      ORDER BY student_id ASC
+    `).all(academicYear, term) as any[];
+
+    const settings = db.prepare('SELECT * FROM assembly_settings WHERE id = 1').get() as any;
+
+    const distinctDates = (db.prepare(`
+      SELECT DISTINCT date FROM assembly_attendances
+      WHERE academic_year = ? AND term = ?
+      ORDER BY date ASC
+    `).all(academicYear, term) as { date: string }[]).map(d => d.date);
+
+    const allAssemblyRows = db.prepare(`
+      SELECT student_id, date, status, attended_at, photo_path
+      FROM assembly_attendances
+      WHERE academic_year = ? AND term = ?
+      ORDER BY date DESC, attended_at DESC
+    `).all(academicYear, term) as any[];
+
+    // Fallback latest photos across any semester if none in current semester
+    const allLatestPhotos = db.prepare(`
+      SELECT student_id, photo_path, date
+      FROM assembly_attendances
+      WHERE photo_path IS NOT NULL AND photo_path != ''
+      ORDER BY date DESC, attended_at DESC
+    `).all() as any[];
+
+    const photoMap = new Map<string, { photo_path: string; date: string }>();
+    for (const p of allLatestPhotos) {
+      if (!photoMap.has(p.student_id)) {
+        photoMap.set(p.student_id, { photo_path: p.photo_path, date: p.date });
+      }
+    }
+
+    const assemblyByStudent = new Map<string, Map<string, any>>();
+    for (const row of allAssemblyRows) {
+      if (!assemblyByStudent.has(row.student_id)) {
+        assemblyByStudent.set(row.student_id, new Map());
+      }
+      const m = assemblyByStudent.get(row.student_id)!;
+      if (!m.has(row.date)) m.set(row.date, row);
+    }
+
+    // Activity sessions & attendances
+    const sessions = db.prepare(`
+      SELECT id, week_number, title, date, is_active
+      FROM sessions
+      WHERE academic_year = ? AND term = ?
+      ORDER BY week_number ASC
+    `).all(academicYear, term) as any[];
+
+    const sessionIds = sessions.map(s => s.id);
+    const activityAttByStudent = new Map<string, Set<number>>();
+    if (sessionIds.length > 0) {
+      const placeholders = sessionIds.map(() => '?').join(',');
+      const actRows = db.prepare(`
+        SELECT student_id, session_id FROM attendances
+        WHERE session_id IN (${placeholders})
+      `).all(...sessionIds) as any[];
+      for (const r of actRows) {
+        if (!activityAttByStudent.has(r.student_id)) {
+          activityAttByStudent.set(r.student_id, new Set());
+        }
+        activityAttByStudent.get(r.student_id)!.add(r.session_id);
+      }
+    }
+
+    const totalSessions = sessions.length;
+
+    const enriched = students.map(s => {
+      const studentActiveDays = getStudentActiveDays(s.level, settings);
+      const records = assemblyByStudent.get(s.student_id) || new Map();
+
+      let present = 0;
+      let late = 0;
+      let leave = 0;
+      let exempted = 0;
+      let scheduledDays = 0;
+
+      for (const d of distinctDates) {
+        const [dY, dM, dD] = d.split('-').map(Number);
+        const dayNum = new Date(dY, dM - 1, dD).getDay();
+        const isScheduled = studentActiveDays.includes(dayNum);
+        const rec = records.get(d);
+
+        if (rec) {
+          if (rec.status === 'exempted') {
+            exempted++;
+          } else {
+            scheduledDays++;
+            if (rec.status === 'present') present++;
+            else if (rec.status === 'late') late++;
+            else if (rec.status === 'leave') leave++;
+          }
+        } else if (!isScheduled) {
+          exempted++;
+        } else {
+          scheduledDays++;
+        }
+      }
+
+      const attendedAssembly = present + late;
+      const absent = Math.max(0, scheduledDays - attendedAssembly - leave);
+      const assemblyRate = scheduledDays > 0 ? Math.round((attendedAssembly / scheduledDays) * 100) : 0;
+
+      const actSet = activityAttByStudent.get(s.student_id) || new Set();
+      const actPresent = actSet.size;
+      const actAbsent = Math.max(0, totalSessions - actPresent);
+      const actRate = totalSessions > 0 ? Math.round((actPresent / totalSessions) * 100) : 0;
+
+      const totalEvents = scheduledDays + totalSessions;
+      const attendedEvents = attendedAssembly + actPresent;
+      const overallRate = totalEvents > 0 ? Math.round((attendedEvents / totalEvents) * 100) : 0;
+      const hasAnyCheckin = (present + late + leave + actPresent) > 0;
+
+      const latestPhotoObj = photoMap.get(s.student_id);
+
+      return {
+        id: s.id,
+        student_id: s.student_id,
+        prefix: s.prefix || '',
+        first_name: s.first_name || '',
+        last_name: s.last_name || '',
+        level: s.level || '',
+        year: s.year || '',
+        major_name: s.major_name || '',
+        major_code: s.major_code || '',
+        room: s.room || '',
+        latest_photo: latestPhotoObj?.photo_path || null,
+        latest_photo_date: latestPhotoObj?.date || null,
+        assembly: {
+          totalDays: scheduledDays,
+          present,
+          late,
+          leave,
+          absent,
+          exempted,
+          rate: assemblyRate,
+          isPass: scheduledDays === 0 ? true : assemblyRate >= 80
+        },
+        activity: {
+          totalSessions,
+          present: actPresent,
+          absent: actAbsent,
+          rate: actRate,
+          isPass: totalSessions === 0 ? true : actRate >= 80
+        },
+        overall: {
+          totalEvents,
+          attendedEvents,
+          rate: overallRate,
+          hasAnyCheckin
+        }
+      };
+    });
+
+    res.json({
+      academic_year: academicYear,
+      term,
+      assemblyTotalDates: distinctDates.length,
+      activityTotalSessions: totalSessions,
+      students: enriched
+    });
+  } catch (error) {
+    console.error('Error fetching individual students:', error);
+    res.status(500).json({ error: 'Failed to fetch individual students summary' });
+  }
+});
+
+// GET /api/admin/individual-students/:studentId
+app.get('/api/admin/individual-students/:studentId', (req, res) => {
+  try {
+    const { studentId } = req.params;
+    const activeSem = getActiveSettings();
+    const academicYear = (req.query.academic_year as string) || activeSem.academic_year;
+    const term = (req.query.term as string) || activeSem.term;
+
+    const student = db.prepare(`
+      SELECT * FROM students
+      WHERE student_id = ? AND academic_year = ? AND term = ?
+    `).get(studentId, academicYear, term) as any
+      || db.prepare('SELECT * FROM students WHERE student_id = ? ORDER BY id DESC LIMIT 1').get(studentId) as any;
+
+    if (!student) {
+      return res.status(404).json({ error: 'ไม่พบข้อมูลนักศึกษา' });
+    }
+
+    const settings = db.prepare('SELECT * FROM assembly_settings WHERE id = 1').get() as any;
+    const studentActiveDays = getStudentActiveDays(student.level, settings);
+
+    const distinctDates = (db.prepare(`
+      SELECT DISTINCT date FROM assembly_attendances
+      WHERE academic_year = ? AND term = ?
+      ORDER BY date ASC
+    `).all(academicYear, term) as { date: string }[]).map(d => d.date);
+
+    const assemblyRows = db.prepare(`
+      SELECT * FROM assembly_attendances
+      WHERE student_id = ? AND academic_year = ? AND term = ?
+      ORDER BY date ASC, attended_at ASC
+    `).all(studentId, academicYear, term) as any[];
+
+    const rowByDate = new Map<string, any>();
+    for (const r of assemblyRows) {
+      rowByDate.set(r.date, r);
+    }
+
+    const dayNames = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
+    const dowMap = new Map<number, { day: string; dayNum: number; present: number; late: number; leave: number; absent: number }>();
+    for (const dNum of [1, 2, 3, 4, 5]) {
+      dowMap.set(dNum, { day: dayNames[dNum], dayNum: dNum, present: 0, late: 0, leave: 0, absent: 0 });
+    }
+
+    let present = 0;
+    let late = 0;
+    let leave = 0;
+    let exempted = 0;
+    let scheduledDays = 0;
+    const checkinMins: number[] = [];
+
+    const assemblyTimeline = distinctDates.map(d => {
+      const [dY, dM, dD] = d.split('-').map(Number);
+      const dayNum = new Date(dY, dM - 1, dD).getDay();
+      const isScheduled = studentActiveDays.includes(dayNum);
+      const rec = rowByDate.get(d);
+      const label = `${String(dD).padStart(2, '0')}/${String(dM).padStart(2, '0')}`;
+
+      if (rec) {
+        if (rec.status === 'exempted') {
+          exempted++;
+          return {
+            date: d,
+            label,
+            dayName: dayNames[dayNum],
+            status: 'exempted',
+            attended_at: rec.attended_at || null,
+            checkInMinutes: null,
+            checkInTimeStr: '-',
+            matched_location: rec.matched_location || '-',
+            photo_path: rec.photo_path || null,
+            remark: rec.remark || 'ยกเว้น'
+          };
+        }
+        scheduledDays++;
+        const { minutes, timeStr } = getBangkokMinutesAndStr(rec.attended_at);
+        if (rec.status === 'present') {
+          present++;
+          if (minutes !== null) checkinMins.push(minutes);
+          if (dowMap.has(dayNum)) dowMap.get(dayNum)!.present++;
+        } else if (rec.status === 'late') {
+          late++;
+          if (minutes !== null) checkinMins.push(minutes);
+          if (dowMap.has(dayNum)) dowMap.get(dayNum)!.late++;
+        } else if (rec.status === 'leave') {
+          leave++;
+          if (dowMap.has(dayNum)) dowMap.get(dayNum)!.leave++;
+        }
+        return {
+          date: d,
+          label,
+          dayName: dayNames[dayNum],
+          status: rec.status,
+          attended_at: rec.attended_at || null,
+          checkInMinutes: (rec.status === 'present' || rec.status === 'late') ? minutes : null,
+          checkInTimeStr: (rec.status === 'present' || rec.status === 'late') ? timeStr : '-',
+          matched_location: rec.matched_location || '-',
+          photo_path: rec.photo_path || null,
+          remark: rec.remark || ''
+        };
+      } else if (!isScheduled) {
+        exempted++;
+        return {
+          date: d,
+          label,
+          dayName: dayNames[dayNum],
+          status: 'exempted',
+          attended_at: null,
+          checkInMinutes: null,
+          checkInTimeStr: '-',
+          matched_location: '-',
+          photo_path: null,
+          remark: 'ไม่มีแถว / สลับวัน'
+        };
+      } else {
+        scheduledDays++;
+        if (dowMap.has(dayNum)) dowMap.get(dayNum)!.absent++;
+        return {
+          date: d,
+          label,
+          dayName: dayNames[dayNum],
+          status: 'absent',
+          attended_at: null,
+          checkInMinutes: null,
+          checkInTimeStr: '-',
+          matched_location: '-',
+          photo_path: null,
+          remark: ''
+        };
+      }
+    });
+
+    const attendedAssembly = present + late;
+    const absent = Math.max(0, scheduledDays - attendedAssembly - leave);
+    const assemblyRate = scheduledDays > 0 ? Math.round((attendedAssembly / scheduledDays) * 100) : 0;
+
+    const avgMin = checkinMins.length > 0 ? Math.round(checkinMins.reduce((a, b) => a + b, 0) / checkinMins.length) : null;
+    const minMin = checkinMins.length > 0 ? Math.min(...checkinMins) : null;
+    const maxMin = checkinMins.length > 0 ? Math.max(...checkinMins) : null;
+    const fmtMin = (m: number | null) => m === null ? '-' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+
+    const photos = db.prepare(`
+      SELECT date, attended_at, photo_path, status, matched_location
+      FROM assembly_attendances
+      WHERE student_id = ? AND photo_path IS NOT NULL AND photo_path != ''
+      ORDER BY date DESC, attended_at DESC
+    `).all(studentId) as any[];
+
+    // Activity history
+    const sessions = db.prepare(`
+      SELECT id, week_number, title, date, is_active
+      FROM sessions
+      WHERE academic_year = ? AND term = ?
+      ORDER BY week_number ASC
+    `).all(academicYear, term) as any[];
+
+    const actCheckins = db.prepare(`
+      SELECT session_id, attended_at FROM attendances WHERE student_id = ?
+    `).all(studentId) as any[];
+    const actMap = new Map(actCheckins.map(c => [c.session_id, c.attended_at]));
+
+    const activityTimeline = sessions.map(s => {
+      const attendedAt = actMap.get(s.id) || null;
+      const { timeStr } = getBangkokMinutesAndStr(attendedAt);
+      return {
+        sessionId: s.id,
+        weekNumber: s.week_number,
+        title: s.title,
+        date: s.date,
+        status: attendedAt ? 'present' : 'absent',
+        attended_at: attendedAt,
+        checkInTimeStr: attendedAt ? timeStr : '-'
+      };
+    });
+
+    const actTotal = sessions.length;
+    const actPresent = activityTimeline.filter(a => a.status === 'present').length;
+    const actAbsent = actTotal - actPresent;
+    const actRate = actTotal > 0 ? Math.round((actPresent / actTotal) * 100) : 0;
+
+    const totalEvents = scheduledDays + actTotal;
+    const attendedEvents = attendedAssembly + actPresent;
+    const overallRate = totalEvents > 0 ? Math.round((attendedEvents / totalEvents) * 100) : 0;
+
+    res.json({
+      student: {
+        ...student,
+        latest_photo: photos[0]?.photo_path || null
+      },
+      academic_year: academicYear,
+      term,
+      assembly: {
+        summary: {
+          totalDays: scheduledDays,
+          present,
+          late,
+          leave,
+          absent,
+          exempted,
+          rate: assemblyRate,
+          isPass: scheduledDays === 0 ? true : assemblyRate >= 80,
+          avgCheckinTime: fmtMin(avgMin),
+          earliestTime: fmtMin(minMin),
+          latestTime: fmtMin(maxMin)
+        },
+        byDayOfWeek: Array.from(dowMap.values()),
+        timeline: assemblyTimeline,
+        photos
+      },
+      activity: {
+        summary: {
+          totalSessions: actTotal,
+          present: actPresent,
+          absent: actAbsent,
+          rate: actRate,
+          isPass: actTotal === 0 ? true : actRate >= 80
+        },
+        timeline: activityTimeline
+      },
+      combined: {
+        totalEvents,
+        attendedEvents,
+        overallRate
+      }
+    });
+  } catch (error) {
+    console.error('Error fetching individual student EDA:', error);
+    res.status(500).json({ error: 'Failed to fetch individual student EDA' });
+  }
+});
+
 app.listen(PORT, () => {
   console.log(`Server is running on http://localhost:${PORT}`);
 });
