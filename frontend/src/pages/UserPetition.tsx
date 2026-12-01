@@ -444,8 +444,15 @@ export default function UserPetition() {
                             </div>
                           </div>
 
-                          <div className="shrink-0">
-                            {item.petition?.status === 'pending' ? (
+                          <div className="shrink-0 flex items-center justify-end">
+                            {item.status === 'present' ? (
+                              <span
+                                className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-emerald-50 text-success border border-emerald-200"
+                                title="เข้าร่วมปกติ"
+                              >
+                                <CheckCircle2 size={17} />
+                              </span>
+                            ) : item.petition?.status === 'pending' ? (
                               <span className="inline-flex items-center gap-1 text-xs text-amber-700 font-medium">
                                 <Clock size={13} />
                                 รอแอดมินตรวจสอบ
@@ -522,8 +529,23 @@ export default function UserPetition() {
                             </div>
                           </div>
 
-                          <div className="shrink-0">
-                            {item.status === 'exempted' ? (
+                          <div className="shrink-0 flex items-center justify-end">
+                            {item.status === 'present' ? (
+                              <span
+                                className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-emerald-50 text-success border border-emerald-200"
+                                title="มาทันเวลาปกติ"
+                              >
+                                <CheckCircle2 size={17} />
+                              </span>
+                            ) : item.status === 'leave' ? (
+                              <span
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-50 text-sky-700 border border-sky-200 text-[11px] font-semibold"
+                                title="ลา"
+                              >
+                                <CheckCircle2 size={14} />
+                                <span>ลา</span>
+                              </span>
+                            ) : item.status === 'exempted' ? (
                               <span className="text-[11px] text-muted-soft">ไม่มีรอบเข้าแถว</span>
                             ) : item.petition?.status === 'pending' ? (
                               <span className="inline-flex items-center gap-1 text-xs text-amber-700 font-medium">
