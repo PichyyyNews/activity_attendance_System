@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import Pagination from '../../components/Pagination';
 import AssemblySystemLogs from './AssemblySystemLogs';
+import AuditLogsTable from './AuditLogsTable';
 
 interface FlaggedDetail {
   student_id: string;
@@ -51,15 +52,15 @@ export default function AdminSystemLogs({ activeYear: propYear, activeTerm: prop
 
   const [searchParams, setSearchParams] = useSearchParams();
   const urlMode = searchParams.get('mode');
-  const savedMode = (typeof window !== 'undefined' ? localStorage.getItem('admin_systemlog_mode') : null) as 'assembly' | 'activity' | null;
+  const savedMode = (typeof window !== 'undefined' ? localStorage.getItem('admin_systemlog_mode') : null) as 'assembly' | 'activity' | 'audit' | null;
 
-  const initialMode = (urlMode === 'activity' || urlMode === 'assembly')
+  const initialMode = (urlMode === 'activity' || urlMode === 'assembly' || urlMode === 'audit')
     ? urlMode
-    : (savedMode === 'activity' ? 'activity' : 'assembly');
+    : (savedMode === 'activity' || savedMode === 'audit' ? savedMode : 'assembly');
 
-  const [systemMode, setSystemMode] = useState<'assembly' | 'activity'>(initialMode);
+  const [systemMode, setSystemMode] = useState<'assembly' | 'activity' | 'audit'>(initialMode);
 
-  const handleModeChange = (newMode: 'assembly' | 'activity') => {
+  const handleModeChange = (newMode: 'assembly' | 'activity' | 'audit') => {
     setSystemMode(newMode);
     setSearchParams({ mode: newMode });
     try {
@@ -68,7 +69,7 @@ export default function AdminSystemLogs({ activeYear: propYear, activeTerm: prop
   };
 
   useEffect(() => {
-    if (urlMode === 'activity' || urlMode === 'assembly') {
+    if (urlMode === 'activity' || urlMode === 'assembly' || urlMode === 'audit') {
       if (urlMode !== systemMode) {
         setSystemMode(urlMode);
       }
@@ -338,12 +339,14 @@ export default function AdminSystemLogs({ activeYear: propYear, activeTerm: prop
           <p className="text-xs text-muted mt-1">
             {systemMode === 'assembly'
               ? 'ตรวจจับการใช้อุปกรณ์เครื่องเดียวกันสแกนแทนกัน (Device Fingerprint), IP ซ้ำซ้อน, และประวัติการถูกปฏิเสธ (เข้าแถวหน้าเสาธง)'
+              : systemMode === 'audit'
+              ? 'บันทึกการเข้าออกเว็บ การเช็กสถานะของนักศึกษา การยื่นคำร้อง และประวัติเครื่องที่เข้าใช้งานหน้า Admin'
               : 'เก็บบันทึก IP Address และลายนิ้วมือเครื่อง (Device Fingerprint) ของนักศึกษา เพื่อคอยเฝ้าระวังการสแกนเช็กชื่อแทนกัน (คาบกิจกรรม)'}
           </p>
         </div>
 
         {/* Mode Switcher Tabs */}
-        <div className="flex items-center gap-1.5 p-1 bg-surface-soft border border-hairline rounded-lg shrink-0">
+        <div className="flex items-center gap-1.5 p-1 bg-surface-soft border border-hairline rounded-lg shrink-0 flex-wrap">
           <button
             type="button"
             onClick={() => handleModeChange('assembly')}
@@ -368,12 +371,26 @@ export default function AdminSystemLogs({ activeYear: propYear, activeTerm: prop
             <Calendar size={14} className={systemMode === 'activity' ? 'text-primary' : 'text-muted'} />
             <span>คาบกิจกรรม</span>
           </button>
+          <button
+            type="button"
+            onClick={() => handleModeChange('audit')}
+            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+              systemMode === 'audit'
+                ? 'bg-canvas text-ink shadow-xs border border-hairline'
+                : 'text-muted hover:text-ink'
+            }`}
+          >
+            <Globe size={14} className={systemMode === 'audit' ? 'text-primary' : 'text-muted'} />
+            <span>บันทึกเว็บ & Admin</span>
+          </button>
         </div>
       </div>
 
       {/* Mode Body */}
       {systemMode === 'assembly' ? (
         <AssemblySystemLogs activeYear={activeYear} activeTerm={activeTerm} hideHeader />
+      ) : systemMode === 'audit' ? (
+        <AuditLogsTable />
       ) : (
         <div className="space-y-6">
           <div className="flex justify-end">

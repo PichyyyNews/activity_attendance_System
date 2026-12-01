@@ -131,6 +131,25 @@ export default function AdminSettings() {
   // ── Rollback ──
   const [rollbackLoading, setRollbackLoading] = useState<number | null>(null);
 
+  // ── Auto Snapshot Schedule & Storage Stats ──
+  const [autoFreq, setAutoFreq] = useState<'off' | 'daily' | 'weekly' | 'monthly'>('weekly');
+  const [lastAutoAt, setLastAutoAt] = useState<string | null>(null);
+  const [nextAutoAt, setNextAutoAt] = useState<string | null>(null);
+  const [scheduleSaving, setScheduleSaving] = useState(false);
+  const [scheduleMsg, setScheduleMsg] = useState('');
+  const [storageStats, setStorageStats] = useState<{
+    diskTotalBytes: number;
+    diskUsedBytes: number;
+    diskFreeBytes: number;
+    diskUsedPercent: number;
+    databaseBytes: number;
+    snapshotsBytes: number;
+    autoBackupsBytes: number;
+    uploadsBytes: number;
+    snapshotCount: number;
+    auditLogCount: number;
+  } | null>(null);
+
   // ── Logs ──
   const [logTab, setLogTab] = useState<'all' | 'export' | 'import' | 'snapshot' | 'rollback'>('all');
   const [logs, setLogs] = useState<any[]>([]);
@@ -143,13 +162,52 @@ export default function AdminSettings() {
     });
     fetchSnapshots();
     fetchLogs();
+    fetchSchedule();
+    fetchStorageStats();
   }, []);
+
+  const fetchSchedule = async () => {
+    try {
+      const r = await axios.get('/api/backup/schedule');
+      if (r.data) {
+        setAutoFreq(r.data.frequency || 'weekly');
+        setLastAutoAt(r.data.last_auto_snapshot_at || null);
+        setNextAutoAt(r.data.next_auto_snapshot_at || null);
+      }
+    } catch {}
+  };
+
+  const fetchStorageStats = async () => {
+    try {
+      const r = await axios.get('/api/backup/storage-stats');
+      if (r.data) setStorageStats(r.data);
+    } catch {}
+  };
+
+  const handleSaveSchedule = async (freq: 'off' | 'daily' | 'weekly' | 'monthly') => {
+    setScheduleSaving(true);
+    setScheduleMsg('');
+    setAutoFreq(freq);
+    try {
+      const r = await axios.post('/api/backup/schedule', { frequency: freq });
+      setLastAutoAt(r.data?.last_auto_snapshot_at || null);
+      setNextAutoAt(r.data?.next_auto_snapshot_at || null);
+      setScheduleMsg('บันทึกตาราง Auto Snapshot เรียบร้อย');
+      setTimeout(() => setScheduleMsg(''), 2500);
+      fetchLogs(logTab === 'all' ? undefined : logTab);
+    } catch {
+      setScheduleMsg('บันทึกไม่สำเร็จ');
+    } finally {
+      setScheduleSaving(false);
+    }
+  };
 
   const fetchSnapshots = async () => {
     setSnapshotsLoading(true);
     try { const r = await axios.get('/api/backup/snapshots'); setSnapshots(r.data || []); }
     catch { setSnapshots([]); }
     setSnapshotsLoading(false);
+    fetchStorageStats();
   };
 
   const fetchLogs = async (type?: string) => {
@@ -495,6 +553,115 @@ export default function AdminSettings() {
         />
 
         <div className="p-4 sm:p-6 md:p-8 space-y-6">
+
+          {/* Storage Capacity Bar */}
+          {storageStats && (
+            <div className="rounded-lg p-4 sm:p-5 border border-hairline bg-canvas space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 text-sm font-semibold text-ink">
+                  <HardDrive size={15} className="text-ink" />
+                  <span>พื้นที่จัดเก็บข้อมูลเซิร์ฟเวอร์ (Disk &amp; Snapshot Storage)</span>
+                </div>
+                <div className="text-xs font-mono font-semibold text-ink">
+                  ใช้ไป {formatBytes(storageStats.diskUsedBytes)} / {formatBytes(storageStats.diskTotalBytes)}{' '}
+                  <span className={storageStats.diskUsedPercent >= 85 ? 'text-error' : 'text-muted'}>
+                    ({storageStats.diskUsedPercent}%)
+                  </span>
+                </div>
+              </div>
+
+              <div className="w-full h-2.5 rounded-full bg-surface-soft border border-hairline overflow-hidden">
+                <div
+                  className={`h-full transition-all ${
+                    storageStats.diskUsedPercent >= 90
+                      ? 'bg-error'
+                      : storageStats.diskUsedPercent >= 75
+                      ? 'bg-amber-500'
+                      : 'bg-primary'
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(1, storageStats.diskUsedPercent))}%` }}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs text-muted pt-1">
+                <div className="p-2 rounded bg-surface-soft border border-hairline-soft">
+                  <div className="text-[10px]">ฐานข้อมูลหลัก (SQLite)</div>
+                  <div className="font-mono font-bold text-ink mt-0.5">{formatBytes(storageStats.databaseBytes)}</div>
+                </div>
+                <div className="p-2 rounded bg-surface-soft border border-hairline-soft">
+                  <div className="text-[10px]">Snapshots ({storageStats.snapshotCount} ไฟล์)</div>
+                  <div className="font-mono font-bold text-ink mt-0.5">{formatBytes(storageStats.snapshotsBytes)}</div>
+                </div>
+                <div className="p-2 rounded bg-surface-soft border border-hairline-soft">
+                  <div className="text-[10px]">รูปถ่าย &amp; ไฟล์แนบ</div>
+                  <div className="font-mono font-bold text-ink mt-0.5">{formatBytes(storageStats.uploadsBytes)}</div>
+                </div>
+                <div className="p-2 rounded bg-surface-soft border border-hairline-soft">
+                  <div className="text-[10px]">พื้นที่ว่างคงเหลือ</div>
+                  <div className="font-mono font-bold text-success mt-0.5">{formatBytes(storageStats.diskFreeBytes)}</div>
+                </div>
+              </div>
+              {storageStats.diskUsedPercent >= 85 && (
+                <div className="text-xs text-error font-semibold">
+                  คำเตือน: พื้นที่ดิสก์ใกล้เต็ม กรุณาลบ Snapshot เก่าที่ไม่ใช้งานออก
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Auto Snapshot Schedule */}
+          <div className="rounded-lg p-4 sm:p-5 border border-hairline bg-surface-soft space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-ink flex items-center gap-2">
+                  <Clock size={14} className="text-ink" />
+                  <span>ตั้งค่า Auto Snapshot อัตโนมัติ</span>
+                </h3>
+                <p className="text-xs text-muted mt-0.5">
+                  สำรองฐานข้อมูลเก็บไว้ตลอดไปโดยไม่ลบอัตโนมัติ (ค่าเริ่มต้น: ทุก 7 วัน)
+                </p>
+              </div>
+              {scheduleMsg && <span className="text-xs font-semibold text-success">{scheduleMsg}</span>}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {[
+                { key: 'off', label: 'ปิดใช้งาน' },
+                { key: 'daily', label: 'ทุกวัน (Daily)' },
+                { key: 'weekly', label: 'ทุก 7 วัน (แนะนำ)' },
+                { key: 'monthly', label: 'ทุกเดือน (30 วัน)' },
+              ].map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  disabled={scheduleSaving}
+                  onClick={() => handleSaveSchedule(opt.key as any)}
+                  className={`h-9 px-3 rounded-md border text-xs font-semibold transition-all cursor-pointer ${
+                    autoFreq === opt.key
+                      ? 'bg-primary text-white border-primary'
+                      : 'bg-canvas text-ink border-hairline hover:bg-surface-card'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap gap-4 text-[11px] text-muted pt-1">
+              <span>
+                Auto Snapshot ล่าสุด:{' '}
+                <strong className="text-ink font-mono">
+                  {lastAutoAt ? formatDateTH(lastAutoAt) : 'ยังไม่เคยสร้างอัตโนมัติ'}
+                </strong>
+              </span>
+              {nextAutoAt && autoFreq !== 'off' && (
+                <span>
+                  รอบถัดไป:{' '}
+                  <strong className="text-ink font-mono">{formatDateTH(nextAutoAt)}</strong>
+                </span>
+              )}
+            </div>
+          </div>
 
           {/* Create Snapshot */}
           <div className="bg-[#f5f5f5] rounded-lg p-5 border border-hairline space-y-4">

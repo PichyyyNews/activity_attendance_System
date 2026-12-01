@@ -845,6 +845,36 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_petitions_student ON student_petitions(student_id);
   CREATE INDEX IF NOT EXISTS idx_petitions_status ON student_petitions(status);
+
+  -- Comprehensive Audit & Access Trail Logs
+  CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL,       -- 'page_visit' | 'student_lookup' | 'checkin' | 'petition' | 'admin_access' | 'admin_action' | 'system'
+    action TEXT NOT NULL,
+    actor_type TEXT DEFAULT 'guest', -- 'student' | 'admin' | 'guest' | 'system'
+    actor_id TEXT,                -- student_id or 'admin'
+    path TEXT,
+    method TEXT,
+    ip_address TEXT,
+    user_agent TEXT,
+    device_summary TEXT,          -- parsed OS / Browser / Mobile or Desktop
+    device_uuid TEXT,
+    status_code INTEGER DEFAULT 200,
+    details TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS idx_audit_category ON audit_logs(category);
+  CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_logs(actor_id);
+  CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
+
+  -- Auto Snapshot Schedule Config
+  CREATE TABLE IF NOT EXISTS backup_schedule (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    frequency TEXT NOT NULL DEFAULT 'weekly', -- 'off' | 'daily' | 'weekly' | 'monthly'
+    last_auto_snapshot_at TEXT DEFAULT NULL,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+  INSERT OR IGNORE INTO backup_schedule (id, frequency) VALUES (1, 'weekly');
 `);
 
 export default db;

@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { BrowserRouter, Routes, Route, NavLink, Link, Outlet, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, NavLink, Link, Outlet, Navigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { Settings, LayoutDashboard, Calendar, Menu, X, ArrowRight, FileSpreadsheet, ClipboardCheck, Users, Plus, ShieldAlert, Clock, Contact, FileText } from 'lucide-react';
 
@@ -597,10 +597,32 @@ function AdminLayout() {
   );
 }
 
+function AuditRouteTracker() {
+  const location = useLocation();
+  useEffect(() => {
+    try {
+      const devId = localStorage.getItem('aas_device_uuid') || undefined;
+      fetch('/api/audit/visit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: location.pathname + location.search,
+          device_uuid: devId,
+        }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {
+      // Ignore
+    }
+  }, [location.pathname, location.search]);
+  return null;
+}
+
 function App() {
   return (
     <ErrorBoundary>
       <BrowserRouter>
+        <AuditRouteTracker />
         <Routes>
           {/* Public Routes */}
           <Route path="/" element={<UserDashboard />} />

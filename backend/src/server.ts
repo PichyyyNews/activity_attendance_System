@@ -131,12 +131,34 @@ app.use((req, res, next) => {
     const MAX_ATTEMPTS = 5;
 
     if (isRateLimited(ip, WINDOW_MS, MAX_ATTEMPTS)) {
+      writeAuditLog({
+        category: 'admin_access',
+        action: 'ADMIN_PIN_RATE_LIMITED',
+        actor_type: 'guest',
+        path,
+        method,
+        ip_address: ip,
+        user_agent: req.headers['user-agent'] || '',
+        status_code: 429,
+        details: `Blocked admin access due to too many failed PIN attempts`
+      });
       return res.status(429).json({ error: 'มีการพยายามเข้าสู่ระบบผิดพลาดมากเกินไป กรุณาลองใหม่อีกครั้งใน 15 นาที' });
     }
 
     const pin = req.header('X-Admin-Pin');
     if (!pin || !safeCompare(pin, ADMIN_PIN)) {
       recordFailedAttempt(ip, WINDOW_MS);
+      writeAuditLog({
+        category: 'admin_access',
+        action: 'ADMIN_PIN_FAILED',
+        actor_type: 'guest',
+        path,
+        method,
+        ip_address: ip,
+        user_agent: req.headers['user-agent'] || '',
+        status_code: 401,
+        details: `Invalid Admin PIN attempt on ${method} ${path}`
+      });
       return res.status(401).json({ error: 'ไม่พบสิทธิ์การใช้งานของแอดมินหรือรหัส PIN ไม่ถูกต้อง' });
     }
 
@@ -144,8 +166,173 @@ app.use((req, res, next) => {
     clearFailedAttempts(ip);
   }
 
+  // Non-blocking comprehensive audit trail hook
+  res.on('finish', () => {
+    try {
+      const ua = String(req.headers['user-agent'] || '');
+      const statusCode = res.statusCode;
+
+      if (path === '/api/auth/verify' && method === 'POST') {
+        writeAuditLog({
+          category: 'admin_access',
+          action: statusCode === 200 ? 'ADMIN_LOGIN_SUCCESS' : 'ADMIN_LOGIN_FAILED',
+          actor_type: statusCode === 200 ? 'admin' : 'guest',
+          actor_id: statusCode === 200 ? 'admin' : null,
+          path,
+          method,
+          ip_address: ip,
+          user_agent: ua,
+          status_code: statusCode,
+          details: statusCode === 200 ? 'เข้าสู่ระบบผู้ดูแล (PIN ถูกต้อง)' : 'พยายามเข้าสู่ระบบผู้ดูแล (PIN ไม่ถูกต้อง)'
+        });
+        return;
+      }
+
+      if (isAdminPath && method !== 'GET') {
+        writeAuditLog({
+          category: 'admin_action',
+          action: `${method} ${path}`,
+          actor_type: 'admin',
+          actor_id: 'admin',
+          path,
+          method,
+          ip_address: ip,
+          user_agent: ua,
+          status_code: statusCode,
+          details: `Admin executed ${method} ${path}`
+        });
+        return;
+      }
+
+      if (
+        method === 'GET' &&
+        (path.startsWith('/api/attendances/student/') ||
+          path.startsWith('/api/assembly/student-summary/') ||
+          path.startsWith('/api/petitions/student/'))
+      ) {
+        const sid = path.split('/').pop() || '';
+        const modeLabel = path.includes('assembly') ? 'เข้าแถว' : path.includes('petitions') ? 'คำร้อง' : 'กิจกรรม';
+        writeAuditLog({
+          category: 'student_lookup',
+          action: `CHECK_OWN_STATUS_${modeLabel.toUpperCase()}`,
+          actor_type: 'student',
+          actor_id: sid,
+          path,
+          method,
+          ip_address: ip,
+          user_agent: ua,
+          status_code: statusCode,
+          details: `นักศึกษา ${sid} ตรวจสอบสถานะ (${modeLabel})`
+        });
+        return;
+      }
+
+      if (method === 'POST' && (path === '/api/attendances' || path === '/api/assembly/checkin')) {
+        const sid = String(req.body?.student_id || '').trim() || null;
+        const devUuid = String(req.body?.device_uuid || '').trim() || null;
+        const kind = path === '/api/assembly/checkin' ? 'เข้าแถวหน้าเสาธง' : 'คาบกิจกรรม';
+        writeAuditLog({
+          category: 'checkin',
+          action: statusCode < 400 ? 'CHECKIN_SUCCESS' : 'CHECKIN_REJECTED',
+          actor_type: 'student',
+          actor_id: sid,
+          path,
+          method,
+          ip_address: ip,
+          user_agent: ua,
+          device_uuid: devUuid,
+          status_code: statusCode,
+          details: `${kind}: ${sid || '-'} (${statusCode < 400 ? 'สำเร็จ' : 'ไม่ผ่าน/ถูกปฏิเสธ'})`
+        });
+        return;
+      }
+
+      if (method === 'POST' && path === '/api/petitions') {
+        const sid = String(req.body?.student_id || '').trim() || null;
+        writeAuditLog({
+          category: 'petition',
+          action: statusCode < 400 ? 'PETITION_SUBMITTED' : 'PETITION_FAILED',
+          actor_type: 'student',
+          actor_id: sid,
+          path,
+          method,
+          ip_address: ip,
+          user_agent: ua,
+          status_code: statusCode,
+          details: `นักศึกษา ${sid || '-'} ยื่นคำร้อง (${req.body?.petition_type || '-'})`
+        });
+      }
+    } catch {
+      // Never affect response
+    }
+  });
+
   next();
 });
+
+function parseDeviceSummary(ua: string): string {
+  if (!ua) return 'Unknown';
+  let os = 'Other';
+  if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Macintosh|Mac OS X/i.test(ua)) os = 'macOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  let browser = 'Browser';
+  if (/Line\//i.test(ua)) browser = 'LINE In-App';
+  else if (/FBAN|FBAV/i.test(ua)) browser = 'Facebook In-App';
+  else if (/Edg/i.test(ua)) browser = 'Edge';
+  else if (/Chrome|CriOS/i.test(ua)) browser = 'Chrome';
+  else if (/Safari/i.test(ua)) browser = 'Safari';
+  else if (/Firefox/i.test(ua)) browser = 'Firefox';
+  else if (/curl/i.test(ua)) browser = 'curl';
+
+  const formFactor = /Mobile|Android|iPhone|iPad/i.test(ua) ? 'Mobile' : 'Desktop';
+  return `${os} • ${browser} (${formFactor})`;
+}
+
+function writeAuditLog(entry: {
+  category: string;
+  action: string;
+  actor_type?: string;
+  actor_id?: string | null;
+  path?: string;
+  method?: string;
+  ip_address?: string;
+  user_agent?: string;
+  device_uuid?: string | null;
+  status_code?: number;
+  details?: string;
+}) {
+  setImmediate(() => {
+    try {
+      const ua = String(entry.user_agent || '').slice(0, 500);
+      const deviceSummary = parseDeviceSummary(ua);
+      db.prepare(`
+        INSERT INTO audit_logs (
+          category, action, actor_type, actor_id, path, method,
+          ip_address, user_agent, device_summary, device_uuid, status_code, details
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        entry.category,
+        entry.action,
+        entry.actor_type || 'guest',
+        entry.actor_id || null,
+        entry.path || '',
+        entry.method || 'GET',
+        entry.ip_address || '',
+        ua,
+        deviceSummary,
+        entry.device_uuid || null,
+        entry.status_code ?? 200,
+        entry.details || ''
+      );
+    } catch {
+      // Never crash live server on audit log write
+    }
+  });
+}
 
 function getBangkokISOString(date: Date): string {
   const formatter = new Intl.DateTimeFormat('en-US', {
@@ -6223,6 +6410,270 @@ app.post('/api/admin/petitions/:id/review', (req, res) => {
     res.status(500).json({ error: 'เกิดข้อผิดพลาดในการดำเนินการคำร้อง' });
   }
 });
+
+// ============================================================================
+// AUDIT TRAIL & AUTO-SNAPSHOT / STORAGE STATS
+// ============================================================================
+
+// Public: Record page visit / navigation (non-blocking)
+app.post('/api/audit/visit', (req, res) => {
+  try {
+    const ip = (req.headers['cf-connecting-ip'] as string)
+      || (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim()
+      || req.ip
+      || '';
+    const pagePath = String(req.body?.path || '/').slice(0, 200);
+    const actorId = req.body?.actor_id ? String(req.body.actor_id).slice(0, 50) : null;
+    const isAdminPage = pagePath.startsWith('/admin');
+    writeAuditLog({
+      category: isAdminPage ? 'admin_access' : 'page_visit',
+      action: isAdminPage ? 'PAGE_VISIT_ADMIN' : 'PAGE_VISIT',
+      actor_type: isAdminPage ? 'admin' : (actorId ? 'student' : 'guest'),
+      actor_id: isAdminPage ? 'admin' : actorId,
+      path: pagePath,
+      method: 'GET',
+      ip_address: ip,
+      user_agent: String(req.headers['user-agent'] || ''),
+      device_uuid: req.body?.device_uuid ? String(req.body.device_uuid).slice(0, 100) : null,
+      status_code: 200,
+      details: isAdminPage ? `เปิดหน้าผู้ดูแลระบบ: ${pagePath}` : `เข้าชมหน้าเว็บ: ${pagePath}`
+    });
+  } catch {
+    // Ignore
+  }
+  res.json({ ok: true });
+});
+
+// Admin: Query Audit Trail Logs
+app.get('/api/admin/audit-logs', (req, res) => {
+  try {
+    const category = String(req.query.category || 'all');
+    const search = String(req.query.search || '').trim();
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(500, Math.max(10, parseInt(String(req.query.limit || '50'), 10) || 50));
+    const offset = (page - 1) * limit;
+
+    let where = 'WHERE 1=1';
+    const params: any[] = [];
+
+    if (category && category !== 'all') {
+      where += ' AND category = ?';
+      params.push(category);
+    }
+    if (search) {
+      where += ` AND (
+        LOWER(COALESCE(actor_id, '')) LIKE ? OR
+        LOWER(COALESCE(ip_address, '')) LIKE ? OR
+        LOWER(COALESCE(device_summary, '')) LIKE ? OR
+        LOWER(COALESCE(path, '')) LIKE ? OR
+        LOWER(COALESCE(action, '')) LIKE ? OR
+        LOWER(COALESCE(details, '')) LIKE ?
+      )`;
+      const like = `%${search.toLowerCase()}%`;
+      params.push(like, like, like, like, like, like);
+    }
+
+    const totalRow = db.prepare(`SELECT COUNT(*) as c FROM audit_logs ${where}`).get(...params) as { c: number };
+    const logs = db.prepare(`
+      SELECT * FROM audit_logs ${where}
+      ORDER BY created_at DESC, id DESC
+      LIMIT ? OFFSET ?
+    `).all(...params, limit, offset);
+
+    const catCountsRows = db.prepare(`
+      SELECT category, COUNT(*) as c FROM audit_logs GROUP BY category
+    `).all() as { category: string; c: number }[];
+    const counts: Record<string, number> = {
+      all: 0,
+      page_visit: 0,
+      student_lookup: 0,
+      checkin: 0,
+      petition: 0,
+      admin_access: 0,
+      admin_action: 0
+    };
+    for (const r of catCountsRows) {
+      counts[r.category] = r.c;
+      counts.all += r.c;
+    }
+
+    res.json({
+      total: totalRow.c,
+      page,
+      limit,
+      counts,
+      logs
+    });
+  } catch (error) {
+    console.error('Error fetching audit logs:', error);
+    res.status(500).json({ error: 'Failed to fetch audit logs' });
+  }
+});
+
+// Helper: Get recursive directory size safely
+function getDirSizeBytes(dirPath: string): number {
+  let total = 0;
+  try {
+    if (!fs.existsSync(dirPath)) return 0;
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(dirPath, entry.name);
+      try {
+        if (entry.isDirectory()) total += getDirSizeBytes(full);
+        else if (entry.isFile()) total += fs.statSync(full).size;
+      } catch {}
+    }
+  } catch {}
+  return total;
+}
+
+// Helper: Run Auto Snapshot safely using online SQLite backup
+async function runScheduledSnapshot(frequency: string) {
+  try {
+    const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const snapshotId = `snap_${ts}`;
+    const filename = `${snapshotId}.sqlite`;
+    const destPath = path.join(snapshotsDir, filename);
+    await (db as any).backup(destPath);
+    const stats = fs.statSync(destPath);
+    const counts = getTableRecordCounts();
+    const freqLabel = frequency === 'daily' ? 'รายวัน' : frequency === 'monthly' ? 'รายเดือน' : 'ทุก 7 วัน';
+    const metadata = {
+      snapshotId,
+      filename,
+      label: `auto-${frequency}`,
+      description: `Auto Snapshot (${freqLabel})`,
+      size_bytes: stats.size,
+      record_counts: counts,
+      created_at: new Date().toISOString()
+    };
+    logBackupAction('snapshot', 'CREATE_SNAPSHOT', `สร้าง Auto Snapshot (${freqLabel})`, metadata);
+    db.prepare(`UPDATE backup_schedule SET last_auto_snapshot_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1`).run(
+      new Date().toISOString()
+    );
+    console.log(`[Auto Snapshot] Created ${filename} (${stats.size} bytes)`);
+  } catch (err) {
+    console.error('[Auto Snapshot] Failed:', err);
+    logBackupAction('snapshot', 'CREATE_SNAPSHOT', 'Auto Snapshot ล้มเหลว', { error: String(err) }, 'error');
+  }
+}
+
+function getFrequencyMs(freq: string): number {
+  if (freq === 'daily') return 24 * 60 * 60 * 1000;
+  if (freq === 'weekly') return 7 * 24 * 60 * 60 * 1000;
+  if (freq === 'monthly') return 30 * 24 * 60 * 60 * 1000;
+  return 0;
+}
+
+// Admin: Get Auto Snapshot Schedule
+app.get('/api/backup/schedule', (_req, res) => {
+  try {
+    const row = db.prepare('SELECT * FROM backup_schedule WHERE id = 1').get() as any;
+    const freq = row?.frequency || 'weekly';
+    const lastAt = row?.last_auto_snapshot_at || null;
+    const intervalMs = getFrequencyMs(freq);
+    const nextAt =
+      freq !== 'off' && intervalMs > 0
+        ? new Date((lastAt ? new Date(lastAt).getTime() : Date.now()) + intervalMs).toISOString()
+        : null;
+    res.json({ frequency: freq, last_auto_snapshot_at: lastAt, next_auto_snapshot_at: nextAt });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to load backup schedule' });
+  }
+});
+
+// Admin: Update Auto Snapshot Schedule
+app.post('/api/backup/schedule', express.json(), (req, res) => {
+  try {
+    const freq = String(req.body?.frequency || 'weekly');
+    if (!['off', 'daily', 'weekly', 'monthly'].includes(freq)) {
+      return res.status(400).json({ error: 'รูปแบบความถี่ไม่ถูกต้อง' });
+    }
+    db.prepare(`UPDATE backup_schedule SET frequency = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1`).run(freq);
+    logBackupAction('snapshot', 'AUTO_SNAPSHOT_CONFIG', `ตั้งค่า Auto Snapshot: ${freq}`, { frequency: freq });
+    const row = db.prepare('SELECT * FROM backup_schedule WHERE id = 1').get() as any;
+    const intervalMs = getFrequencyMs(freq);
+    const nextAt =
+      freq !== 'off' && intervalMs > 0
+        ? new Date((row?.last_auto_snapshot_at ? new Date(row.last_auto_snapshot_at).getTime() : Date.now()) + intervalMs).toISOString()
+        : null;
+    res.json({ success: true, frequency: freq, last_auto_snapshot_at: row?.last_auto_snapshot_at || null, next_auto_snapshot_at: nextAt });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to save backup schedule' });
+  }
+});
+
+// Admin: Storage & Disk Capacity Stats
+app.get('/api/backup/storage-stats', (_req, res) => {
+  try {
+    const dbPath = path.join(dataDir, 'database.sqlite');
+    let databaseBytes = 0;
+    for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+      try {
+        if (fs.existsSync(p)) databaseBytes += fs.statSync(p).size;
+      } catch {}
+    }
+
+    const snapshotsBytes = getDirSizeBytes(snapshotsDir);
+    const autoBackupsBytes = getDirSizeBytes(backupDir);
+    const uploadsBytes = getDirSizeBytes(path.join(__dirname, '../uploads'));
+
+    let diskTotalBytes = 0;
+    let diskFreeBytes = 0;
+    try {
+      const sfs = fs.statfsSync(dataDir);
+      diskTotalBytes = Number(sfs.blocks) * Number(sfs.bsize);
+      diskFreeBytes = Number(sfs.bavail) * Number(sfs.bsize);
+    } catch {}
+    const diskUsedBytes = Math.max(0, diskTotalBytes - diskFreeBytes);
+    const diskUsedPercent = diskTotalBytes > 0 ? Math.round((diskUsedBytes / diskTotalBytes) * 1000) / 10 : 0;
+
+    const auditLogCount = (db.prepare('SELECT COUNT(*) as c FROM audit_logs').get() as { c: number }).c;
+    const snapshotCount = fs.existsSync(snapshotsDir)
+      ? fs.readdirSync(snapshotsDir).filter(f => f.endsWith('.sqlite')).length
+      : 0;
+
+    res.json({
+      diskTotalBytes,
+      diskUsedBytes,
+      diskFreeBytes,
+      diskUsedPercent,
+      databaseBytes,
+      snapshotsBytes,
+      autoBackupsBytes,
+      uploadsBytes,
+      snapshotCount,
+      auditLogCount
+    });
+  } catch (error) {
+    console.error('Error getting storage stats:', error);
+    res.status(500).json({ error: 'Failed to get storage stats' });
+  }
+});
+
+// Background Auto-Snapshot Checker (every 30 mins)
+async function checkAutoSnapshotDue() {
+  try {
+    const row = db.prepare('SELECT * FROM backup_schedule WHERE id = 1').get() as any;
+    const freq = row?.frequency || 'weekly';
+    if (freq === 'off') return;
+    const intervalMs = getFrequencyMs(freq);
+    if (!intervalMs) return;
+
+    const lastAt = row?.last_auto_snapshot_at ? new Date(row.last_auto_snapshot_at).getTime() : 0;
+    const now = Date.now();
+    if (!lastAt || now - lastAt >= intervalMs) {
+      await runScheduledSnapshot(freq);
+    }
+  } catch (err) {
+    console.warn('[Auto Snapshot] Check warning:', err);
+  }
+}
+
+setTimeout(() => {
+  checkAutoSnapshotDue();
+  setInterval(checkAutoSnapshotDue, 30 * 60 * 1000);
+}, 60 * 1000);
 
 app.listen(PORT, () => {
   console.log(`Server is running on http://localhost:${PORT}`);
