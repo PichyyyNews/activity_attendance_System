@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import axios from 'axios';
 import {
   X,
@@ -12,6 +13,7 @@ import {
   AlertCircle,
   Loader2,
   Eye,
+  Download,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -30,6 +32,7 @@ import {
   Legend,
 } from 'recharts';
 import { printIndividualStudentReport, type StudentEdaDetail } from './printReports';
+import PhotoGalleryLightbox, { downloadPhotoFile } from './PhotoGalleryLightbox';
 
 interface StudentEdaModalProps {
   studentId: string;
@@ -62,7 +65,7 @@ export default function StudentEdaModal({
   const [detail, setDetail] = useState<StudentEdaDetail | null>(null);
   const [error, setError] = useState('');
   const [viewMode, setViewMode] = useState<'charts' | 'tables' | 'photos'>('charts');
-  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [avatarErr, setAvatarErr] = useState(false);
 
   useEffect(() => {
@@ -129,9 +132,9 @@ export default function StudentEdaModal({
       }))
     : [];
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
       onClick={onClose}
     >
       <div
@@ -148,8 +151,9 @@ export default function StudentEdaModal({
                     src={detail.student.latest_photo}
                     alt=""
                     onError={() => setAvatarErr(true)}
-                    onClick={() => setLightboxUrl(detail.student.latest_photo || null)}
+                    onClick={() => setLightboxIndex(0)}
                     className="w-full h-full object-cover cursor-pointer"
+                    title="กดดูภาพถ่ายทุกวัน"
                   />
                 ) : (
                   <CameraOff size={18} className="text-muted-soft" />
@@ -554,7 +558,12 @@ export default function StudentEdaModal({
                                     {row.photo_path ? (
                                       <button
                                         type="button"
-                                        onClick={() => setLightboxUrl(row.photo_path)}
+                                        onClick={() => {
+                                          const idx = detail.assembly.photos.findIndex(
+                                            (p) => p.photo_path === row.photo_path
+                                          );
+                                          setLightboxIndex(idx >= 0 ? idx : 0);
+                                        }}
                                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-hairline hover:bg-surface-card text-[11px] cursor-pointer"
                                       >
                                         <Eye size={12} />
@@ -642,14 +651,29 @@ export default function StudentEdaModal({
                         <div
                           key={idx}
                           className="border border-hairline rounded-xl overflow-hidden bg-canvas cursor-pointer group"
-                          onClick={() => setLightboxUrl(p.photo_path)}
+                          onClick={() => setLightboxIndex(idx)}
                         >
-                          <div className="aspect-[4/3] bg-surface-soft overflow-hidden">
+                          <div className="relative aspect-[4/3] bg-surface-soft overflow-hidden">
                             <img
                               src={p.photo_path}
                               alt=""
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                             />
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const ext = p.photo_path.split('.').pop()?.split('?')[0] || 'jpg';
+                                downloadPhotoFile(
+                                  p.photo_path,
+                                  `${detail.student.student_id}_${p.date}.${ext}`
+                                );
+                              }}
+                              className="absolute bottom-2 right-2 p-1.5 rounded-lg bg-black/65 hover:bg-black/85 text-white cursor-pointer"
+                              title="ดาวน์โหลดรูปนี้"
+                            >
+                              <Download size={13} />
+                            </button>
                           </div>
                           <div className="p-2 text-[11px] flex items-center justify-between">
                             <span className="font-mono text-ink">{p.date}</span>
@@ -672,35 +696,17 @@ export default function StudentEdaModal({
         </div>
       </div>
 
-      {/* Lightbox */}
-      {lightboxUrl && (
-        <div
-          className="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-4"
-          onClick={(e) => {
-            e.stopPropagation();
-            setLightboxUrl(null);
-          }}
-        >
-          <div
-            className="relative max-w-3xl w-full flex flex-col items-center gap-2"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => setLightboxUrl(null)}
-              className="self-end p-2 rounded-lg bg-black/60 hover:bg-black/80 text-white cursor-pointer"
-              title="ปิดภาพ"
-            >
-              <X size={18} />
-            </button>
-            <img
-              src={lightboxUrl}
-              alt=""
-              className="max-w-full max-h-[84vh] rounded-xl object-contain bg-black"
-            />
-          </div>
-        </div>
+      {/* Multi-day Photo Gallery Lightbox */}
+      {detail && lightboxIndex !== null && detail.assembly.photos.length > 0 && (
+        <PhotoGalleryLightbox
+          photos={detail.assembly.photos}
+          initialIndex={lightboxIndex}
+          studentTitle={`${detail.student.prefix || ''}${detail.student.first_name} ${detail.student.last_name}`}
+          studentId={detail.student.student_id}
+          onClose={() => setLightboxIndex(null)}
+        />
       )}
-    </div>
+    </div>,
+    document.body
   );
 }

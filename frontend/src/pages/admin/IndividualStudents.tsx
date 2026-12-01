@@ -14,10 +14,10 @@ import {
   CheckCircle2,
   AlertTriangle,
   Eye,
-  X,
 } from 'lucide-react';
 import Pagination from '../../components/Pagination';
 import StudentEdaModal from './individual/StudentEdaModal';
+import PhotoGalleryLightbox, { type GalleryPhotoItem } from './individual/PhotoGalleryLightbox';
 import { printAllStudentsReport, type IndividualStudentRow } from './individual/printReports';
 
 type SortKey =
@@ -121,7 +121,38 @@ export default function IndividualStudents() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(24);
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
-  const [previewPhoto, setPreviewPhoto] = useState<{ url: string; name: string } | null>(null);
+  const [galleryState, setGalleryState] = useState<{
+    studentId: string;
+    name: string;
+    photos: GalleryPhotoItem[];
+  } | null>(null);
+
+  const openStudentPhotoGallery = (s: IndividualStudentRow, fallbackUrl: string) => {
+    const title = `${s.student_id} ${s.prefix}${s.first_name} ${s.last_name}`;
+    setGalleryState({
+      studentId: s.student_id,
+      name: title,
+      photos: [{ date: s.latest_photo_date || '', photo_path: fallbackUrl }],
+    });
+
+    const params: Record<string, string> = {};
+    if (activeYear) params.academic_year = activeYear;
+    if (activeTerm) params.term = activeTerm;
+
+    axios
+      .get(`/api/admin/individual-students/${encodeURIComponent(s.student_id)}`, { params })
+      .then((res) => {
+        const allPhotos: GalleryPhotoItem[] = res.data?.assembly?.photos || [];
+        if (allPhotos.length > 0) {
+          setGalleryState((prev) =>
+            prev && prev.studentId === s.student_id ? { ...prev, photos: allPhotos } : prev
+          );
+        }
+      })
+      .catch(() => {
+        // Fallback already showing latest photo
+      });
+  };
 
   const fetchStudents = () => {
     setLoading(true);
@@ -733,12 +764,7 @@ export default function IndividualStudents() {
                   <CardPhoto
                     src={s.latest_photo}
                     studentName={`${s.first_name} ${s.last_name}`}
-                    onZoom={(url) =>
-                      setPreviewPhoto({
-                        url,
-                        name: `${s.student_id} ${s.prefix}${s.first_name} ${s.last_name}`,
-                      })
-                    }
+                    onZoom={(url) => openStudentPhotoGallery(s, url)}
                   />
 
                   <div className="absolute top-2 left-2">
@@ -824,34 +850,14 @@ export default function IndividualStudents() {
         />
       )}
 
-      {/* Photo Lightbox */}
-      {previewPhoto && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setPreviewPhoto(null)}
-        >
-          <div
-            className="relative max-w-2xl w-full flex flex-col items-center gap-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => setPreviewPhoto(null)}
-              className="self-end p-2 rounded-lg bg-black/60 hover:bg-black/80 text-white cursor-pointer"
-              title="ปิดภาพ"
-            >
-              <X size={18} />
-            </button>
-            <img
-              src={previewPhoto.url}
-              alt=""
-              className="max-w-full max-h-[80vh] rounded-xl object-contain bg-black"
-            />
-            <div className="text-xs font-medium text-white/90 bg-black/60 px-3 py-1.5 rounded-lg">
-              {previewPhoto.name}
-            </div>
-          </div>
-        </div>
+      {/* Photo Gallery Lightbox (All Days + Download via Portal) */}
+      {galleryState && (
+        <PhotoGalleryLightbox
+          photos={galleryState.photos}
+          studentTitle={galleryState.name}
+          studentId={galleryState.studentId}
+          onClose={() => setGalleryState(null)}
+        />
       )}
     </div>
   );
