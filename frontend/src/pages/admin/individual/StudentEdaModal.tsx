@@ -676,13 +676,29 @@ export default function StudentEdaModal({
       {lightboxUrl && (
         <div
           className="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-4"
-          onClick={() => setLightboxUrl(null)}
+          onClick={(e) => {
+            e.stopPropagation();
+            setLightboxUrl(null);
+          }}
         >
-          <img
-            src={lightboxUrl}
-            alt=""
-            className="max-w-full max-h-[88vh] rounded-xl object-contain"
-          />
+          <div
+            className="relative max-w-3xl w-full flex flex-col items-center gap-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setLightboxUrl(null)}
+              className="self-end p-2 rounded-lg bg-black/60 hover:bg-black/80 text-white cursor-pointer"
+              title="ปิดภาพ"
+            >
+              <X size={18} />
+            </button>
+            <img
+              src={lightboxUrl}
+              alt=""
+              className="max-w-full max-h-[84vh] rounded-xl object-contain bg-black"
+            />
+          </div>
         </div>
       )}
     </div>

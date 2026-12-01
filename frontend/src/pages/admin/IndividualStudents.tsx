@@ -13,6 +13,8 @@ import {
   Ban,
   CheckCircle2,
   AlertTriangle,
+  Eye,
+  X,
 } from 'lucide-react';
 import Pagination from '../../components/Pagination';
 import StudentEdaModal from './individual/StudentEdaModal';
@@ -38,7 +40,15 @@ type SortKey =
   | 'activity_rate_asc'
   | 'activity_rate_desc';
 
-function CardPhoto({ src }: { src: string | null }) {
+function CardPhoto({
+  src,
+  studentName,
+  onZoom,
+}: {
+  src: string | null;
+  studentName: string;
+  onZoom: (url: string) => void;
+}) {
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -55,13 +65,26 @@ function CardPhoto({ src }: { src: string | null }) {
   }
 
   return (
-    <img
-      src={src}
-      alt=""
-      loading="lazy"
-      onError={() => setFailed(true)}
-      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-    />
+    <>
+      <img
+        src={src}
+        alt=""
+        loading="lazy"
+        onError={() => setFailed(true)}
+        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+      />
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onZoom(src);
+        }}
+        className="absolute bottom-2 right-2 p-1.5 bg-black/60 hover:bg-black/80 text-white rounded-lg backdrop-blur-xs transition-colors cursor-pointer z-10"
+        title={`ขยายดูภาพของ ${studentName}`}
+      >
+        <Eye size={13} />
+      </button>
+    </>
   );
 }
 
@@ -98,6 +121,7 @@ export default function IndividualStudents() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(24);
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
+  const [previewPhoto, setPreviewPhoto] = useState<{ url: string; name: string } | null>(null);
 
   const fetchStudents = () => {
     setLoading(true);
@@ -706,7 +730,16 @@ export default function IndividualStudents() {
               >
                 {/* Photo Area */}
                 <div className="relative h-44 bg-surface-soft border-b border-hairline overflow-hidden">
-                  <CardPhoto src={s.latest_photo} />
+                  <CardPhoto
+                    src={s.latest_photo}
+                    studentName={`${s.first_name} ${s.last_name}`}
+                    onZoom={(url) =>
+                      setPreviewPhoto({
+                        url,
+                        name: `${s.student_id} ${s.prefix}${s.first_name} ${s.last_name}`,
+                      })
+                    }
+                  />
 
                   <div className="absolute top-2 left-2">
                     <span
@@ -789,6 +822,36 @@ export default function IndividualStudents() {
           term={meta.term}
           onClose={() => setSelectedStudentId(null)}
         />
+      )}
+
+      {/* Photo Lightbox */}
+      {previewPhoto && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewPhoto(null)}
+        >
+          <div
+            className="relative max-w-2xl w-full flex flex-col items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewPhoto(null)}
+              className="self-end p-2 rounded-lg bg-black/60 hover:bg-black/80 text-white cursor-pointer"
+              title="ปิดภาพ"
+            >
+              <X size={18} />
+            </button>
+            <img
+              src={previewPhoto.url}
+              alt=""
+              className="max-w-full max-h-[80vh] rounded-xl object-contain bg-black"
+            />
+            <div className="text-xs font-medium text-white/90 bg-black/60 px-3 py-1.5 rounded-lg">
+              {previewPhoto.name}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
