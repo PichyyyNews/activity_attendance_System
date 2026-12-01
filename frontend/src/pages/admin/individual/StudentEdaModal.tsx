@@ -33,6 +33,7 @@ import {
 } from 'recharts';
 import { printIndividualStudentReport, type StudentEdaDetail } from './printReports';
 import PhotoGalleryLightbox, { downloadPhotoFile } from './PhotoGalleryLightbox';
+import ResilientImage from '../../../components/ResilientImage';
 
 interface StudentEdaModalProps {
   studentId: string;
@@ -654,9 +655,10 @@ export default function StudentEdaModal({
                           onClick={() => setLightboxIndex(idx)}
                         >
                           <div className="relative aspect-[4/3] bg-surface-soft overflow-hidden">
-                            <img
+                            <ResilientImage
                               src={p.photo_path}
                               alt=""
+                              loading="eager"
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                             />
                             <button

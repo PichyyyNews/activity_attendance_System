@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { X, ChevronLeft, ChevronRight, Download, Calendar, MapPin } from 'lucide-react';
+import ResilientImage from '../../../components/ResilientImage';
 
 export interface GalleryPhotoItem {
   date: string;
@@ -140,9 +141,10 @@ export default function PhotoGalleryLightbox({
           </button>
         )}
 
-        <img
+        <ResilientImage
           src={current.photo_path}
           alt=""
+          loading="eager"
           className="max-w-full max-h-[68vh] rounded-xl object-contain bg-black/40"
         />
 
@@ -175,7 +177,7 @@ export default function PhotoGalleryLightbox({
                 }`}
                 title={p.date}
               >
-                <img src={p.photo_path} alt="" className="w-full h-full object-cover" />
+                <ResilientImage src={p.photo_path} alt="" loading="eager" className="w-full h-full object-cover" />
                 <div className="absolute bottom-0 inset-x-0 bg-black/70 text-white text-[9px] font-mono text-center py-0.5 truncate">
                   {p.date.slice(5)}
                 </div>

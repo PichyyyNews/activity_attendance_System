@@ -16,6 +16,7 @@ import {
   Eye,
 } from 'lucide-react';
 import Pagination from '../../components/Pagination';
+import ResilientImage from '../../components/ResilientImage';
 import StudentEdaModal from './individual/StudentEdaModal';
 import PhotoGalleryLightbox, { type GalleryPhotoItem } from './individual/PhotoGalleryLightbox';
 import { printAllStudentsReport, type IndividualStudentRow } from './individual/printReports';
@@ -55,7 +56,7 @@ function CardPhoto({
     setFailed(false);
   }, [src]);
 
-  if (!src || failed) {
+  if (!src) {
     return (
       <div className="w-full h-full bg-surface-soft flex flex-col items-center justify-center gap-1.5 text-muted-soft">
         <CameraOff size={22} className="opacity-45" />
@@ -66,24 +67,26 @@ function CardPhoto({
 
   return (
     <>
-      <img
+      <ResilientImage
         src={src}
         alt=""
         loading="lazy"
-        onError={() => setFailed(true)}
+        onFinalError={() => setFailed(true)}
         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
       />
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onZoom(src);
-        }}
-        className="absolute bottom-2 right-2 p-1.5 bg-black/60 hover:bg-black/80 text-white rounded-lg backdrop-blur-xs transition-colors cursor-pointer z-10"
-        title={`ขยายดูภาพของ ${studentName}`}
-      >
-        <Eye size={13} />
-      </button>
+      {!failed && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onZoom(src);
+          }}
+          className="absolute bottom-2 right-2 p-1.5 bg-black/60 hover:bg-black/80 text-white rounded-lg backdrop-blur-xs transition-colors cursor-pointer z-10"
+          title={`ขยายดูภาพของ ${studentName}`}
+        >
+          <Eye size={13} />
+        </button>
+      )}
     </>
   );
 }
