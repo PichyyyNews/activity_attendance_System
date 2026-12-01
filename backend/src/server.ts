@@ -5790,6 +5790,440 @@ app.get('/api/admin/individual-students/:studentId', (req, res) => {
   }
 });
 
+// ============================================================================
+// STUDENT PETITIONS / APPEALS SYSTEM (ระบบคำร้องนักศึกษา)
+// ============================================================================
+
+const petitionsUploadsDir = path.join(__dirname, '../uploads/petitions');
+if (!fs.existsSync(petitionsUploadsDir)) {
+  fs.mkdirSync(petitionsUploadsDir, { recursive: true });
+}
+
+const petitionUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      cb(null, petitionsUploadsDir);
+    },
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '').toLowerCase() || '.bin';
+      const safeExt = /^[.a-z0-9]{1,8}$/.test(ext) ? ext : '.bin';
+      const unique = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}${safeExt}`;
+      cb(null, `petition_${unique}`);
+    }
+  }),
+  limits: { fileSize: 15 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const allowedMime =
+      file.mimetype.startsWith('image/') ||
+      file.mimetype === 'application/pdf' ||
+      file.mimetype === 'application/msword' ||
+      file.mimetype === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      file.mimetype === 'application/octet-stream';
+    if (allowedMime) cb(null, true);
+    else cb(new Error('รองรับเฉพาะไฟล์รูปภาพ (JPG, PNG, HEIC, WebP) หรือเอกสาร (PDF, Word) เท่านั้น'));
+  }
+});
+
+// Public: Get student profile + full activity & assembly history + submitted petitions
+app.get('/api/petitions/student/:studentId', (req, res) => {
+  try {
+    const cleanId = String(req.params.studentId || '').trim();
+    if (!cleanId) {
+      return res.status(400).json({ error: 'กรุณาระบุรหัสนักศึกษา' });
+    }
+
+    const activeSem = getActiveSettings();
+    const student = db.prepare(`
+      SELECT * FROM students WHERE student_id = ? AND academic_year = ? AND term = ?
+    `).get(cleanId, activeSem.academic_year, activeSem.term) as any
+      || db.prepare('SELECT * FROM students WHERE student_id = ? ORDER BY id DESC LIMIT 1').get(cleanId) as any;
+
+    if (!student) {
+      return res.status(404).json({ error: 'ไม่พบรหัสนักศึกษานี้ในระบบ กรุณาตรวจสอบอีกครั้ง' });
+    }
+
+    // Existing petitions for this student
+    const petitions = db.prepare(`
+      SELECT * FROM student_petitions
+      WHERE student_id = ? AND academic_year = ? AND term = ?
+      ORDER BY created_at DESC, id DESC
+    `).all(cleanId, activeSem.academic_year, activeSem.term) as any[];
+
+    const actPetitionBySession = new Map<number, any>();
+    const asmPetitionByDate = new Map<string, any>();
+    for (const p of petitions) {
+      if (p.petition_type === 'activity' && p.session_id && !actPetitionBySession.has(p.session_id)) {
+        actPetitionBySession.set(p.session_id, p);
+      }
+      if (p.petition_type === 'assembly' && p.target_date && !asmPetitionByDate.has(p.target_date)) {
+        asmPetitionByDate.set(p.target_date, p);
+      }
+    }
+
+    // Activity history
+    const sessions = db.prepare(`
+      SELECT id, week_number, title, date, is_active
+      FROM sessions
+      WHERE academic_year = ? AND term = ?
+      ORDER BY week_number ASC
+    `).all(activeSem.academic_year, activeSem.term) as any[];
+
+    const actCheckins = db.prepare(`
+      SELECT session_id, attended_at FROM attendances WHERE student_id = ?
+    `).all(cleanId) as any[];
+    const actCheckinMap = new Map(actCheckins.map(c => [c.session_id, c.attended_at]));
+
+    const activityHistory = sessions.map(s => {
+      const attendedAt = actCheckinMap.get(s.id) || null;
+      const { timeStr } = getBangkokMinutesAndStr(attendedAt);
+      return {
+        session_id: s.id,
+        week_number: s.week_number,
+        title: s.title,
+        date: s.date,
+        status: attendedAt ? 'present' : 'absent',
+        attended_at: attendedAt,
+        checkInTimeStr: attendedAt ? timeStr : '-',
+        petition: actPetitionBySession.get(s.id) || null
+      };
+    });
+
+    // Assembly history
+    const settings = db.prepare('SELECT * FROM assembly_settings WHERE id = 1').get() as any;
+    const studentActiveDays = getStudentActiveDays(student.level, settings);
+    const distinctDates = (db.prepare(`
+      SELECT DISTINCT date FROM assembly_attendances
+      WHERE academic_year = ? AND term = ?
+      ORDER BY date DESC
+    `).all(activeSem.academic_year, activeSem.term) as { date: string }[]).map(d => d.date);
+
+    const asmRows = db.prepare(`
+      SELECT * FROM assembly_attendances
+      WHERE student_id = ? AND academic_year = ? AND term = ?
+    `).all(cleanId, activeSem.academic_year, activeSem.term) as any[];
+    const asmMap = new Map(asmRows.map(r => [r.date, r]));
+    const dayNames = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
+
+    const assemblyHistory = distinctDates.map(d => {
+      const [dY, dM, dD] = d.split('-').map(Number);
+      const dayNum = new Date(dY, dM - 1, dD).getDay();
+      const isScheduled = studentActiveDays.includes(dayNum);
+      const rec = asmMap.get(d);
+
+      let status = 'absent';
+      let checkInTimeStr = '-';
+      let remark = '';
+      if (rec) {
+        status = rec.status;
+        checkInTimeStr = (rec.status === 'present' || rec.status === 'late')
+          ? getBangkokMinutesAndStr(rec.attended_at).timeStr
+          : '-';
+        remark = rec.remark || '';
+      } else if (!isScheduled) {
+        status = 'exempted';
+        remark = 'ไม่มีแถว / สลับวัน';
+      }
+
+      return {
+        date: d,
+        dayName: dayNames[dayNum],
+        status,
+        attended_at: rec?.attended_at || null,
+        checkInTimeStr,
+        remark,
+        petition: asmPetitionByDate.get(d) || null
+      };
+    });
+
+    res.json({
+      student,
+      academic_year: activeSem.academic_year,
+      term: activeSem.term,
+      activityHistory,
+      assemblyHistory,
+      petitions
+    });
+  } catch (error) {
+    console.error('Error fetching student petitions data:', error);
+    res.status(500).json({ error: 'เกิดข้อผิดพลาดในการดึงข้อมูลนักศึกษา' });
+  }
+});
+
+// Public: Submit a new petition with optional file/photo attachment
+app.post('/api/petitions', (req, res) => {
+  petitionUpload.single('attachment')(req, res, (uploadErr: any) => {
+    if (uploadErr) {
+      return res.status(400).json({ error: uploadErr.message || 'ไม่สามารถอัปโหลดไฟล์แนบได้' });
+    }
+
+    try {
+      const {
+        student_id,
+        petition_type,
+        session_id,
+        target_date,
+        target_title,
+        original_status,
+        requested_status,
+        reason_category,
+        reason_text
+      } = req.body;
+
+      const cleanId = String(student_id || '').trim();
+      if (!cleanId || !petition_type || !reason_text || !String(reason_text).trim()) {
+        return res.status(400).json({ error: 'กรุณากรอกข้อมูลและเหตุผลการยื่นคำร้องให้ครบถ้วน' });
+      }
+      if (!['activity', 'assembly'].includes(petition_type)) {
+        return res.status(400).json({ error: 'ประเภทคำร้องไม่ถูกต้อง' });
+      }
+
+      const activeSem = getActiveSettings();
+      const student = db.prepare(`
+        SELECT * FROM students WHERE student_id = ? AND academic_year = ? AND term = ?
+      `).get(cleanId, activeSem.academic_year, activeSem.term) as any
+        || db.prepare('SELECT * FROM students WHERE student_id = ? ORDER BY id DESC LIMIT 1').get(cleanId) as any;
+
+      if (!student) {
+        return res.status(404).json({ error: 'ไม่พบรหัสนักศึกษาในระบบ' });
+      }
+
+      // Check duplicate pending petition
+      if (petition_type === 'activity' && session_id) {
+        const dup = db.prepare(`
+          SELECT id FROM student_petitions
+          WHERE student_id = ? AND petition_type = 'activity' AND session_id = ? AND status = 'pending'
+        `).get(cleanId, Number(session_id));
+        if (dup) {
+          return res.status(400).json({ error: 'คุณได้ยื่นคำร้องสำหรับคาบกิจกรรมนี้ไปแล้ว (กำลังรอตรวจสอบ)' });
+        }
+      } else if (petition_type === 'assembly' && target_date) {
+        const dup = db.prepare(`
+          SELECT id FROM student_petitions
+          WHERE student_id = ? AND petition_type = 'assembly' AND target_date = ? AND status = 'pending'
+        `).get(cleanId, target_date);
+        if (dup) {
+          return res.status(400).json({ error: 'คุณได้ยื่นคำร้องสำหรับวันเข้าแถวนี้ไปแล้ว (กำลังรอตรวจสอบ)' });
+        }
+      }
+
+      const attachmentPath = req.file ? `/uploads/petitions/${req.file.filename}` : null;
+      const attachmentName = req.file ? req.file.originalname : null;
+      const attachmentMime = req.file ? req.file.mimetype : null;
+
+      const info = db.prepare(`
+        INSERT INTO student_petitions (
+          student_id, prefix, first_name, last_name, level, year, major_name, major_code, room,
+          academic_year, term, petition_type, session_id, target_date, target_title,
+          original_status, requested_status, reason_category, reason_text,
+          attachment_path, attachment_name, attachment_mime, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+      `).run(
+        cleanId,
+        student.prefix || '',
+        student.first_name,
+        student.last_name,
+        student.level || '',
+        student.year || '',
+        student.major_name || '',
+        student.major_code || '',
+        student.room || '',
+        activeSem.academic_year,
+        activeSem.term,
+        petition_type,
+        session_id ? Number(session_id) : null,
+        target_date || null,
+        target_title || '',
+        original_status || 'absent',
+        requested_status || 'present',
+        reason_category || 'other',
+        String(reason_text).trim(),
+        attachmentPath,
+        attachmentName,
+        attachmentMime
+      );
+
+      const created = db.prepare('SELECT * FROM student_petitions WHERE id = ?').get(info.lastInsertRowid);
+      res.json({ success: true, petition: created });
+    } catch (error) {
+      console.error('Error submitting petition:', error);
+      res.status(500).json({ error: 'เกิดข้อผิดพลาดในการบันทึกคำร้อง' });
+    }
+  });
+});
+
+// Admin: List all student petitions
+app.get('/api/admin/petitions', (req, res) => {
+  try {
+    const activeSem = getActiveSettings();
+    const academicYear = (req.query.academic_year as string) || activeSem.academic_year;
+    const term = (req.query.term as string) || activeSem.term;
+    const statusFilter = (req.query.status as string) || 'all';
+    const typeFilter = (req.query.type as string) || 'all';
+
+    let sql = `SELECT * FROM student_petitions WHERE academic_year = ? AND term = ?`;
+    const params: any[] = [academicYear, term];
+
+    if (statusFilter && statusFilter !== 'all') {
+      sql += ` AND status = ?`;
+      params.push(statusFilter);
+    }
+    if (typeFilter && typeFilter !== 'all') {
+      sql += ` AND petition_type = ?`;
+      params.push(typeFilter);
+    }
+    sql += ` ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC, id DESC`;
+
+    const petitions = db.prepare(sql).all(...params);
+
+    const allRows = db.prepare(`
+      SELECT status FROM student_petitions WHERE academic_year = ? AND term = ?
+    `).all(academicYear, term) as { status: string }[];
+
+    const counts = {
+      total: allRows.length,
+      pending: allRows.filter(r => r.status === 'pending').length,
+      approved: allRows.filter(r => r.status === 'approved').length,
+      rejected: allRows.filter(r => r.status === 'rejected').length,
+    };
+
+    res.json({ academic_year: academicYear, term, counts, petitions });
+  } catch (error) {
+    console.error('Error fetching admin petitions:', error);
+    res.status(500).json({ error: 'Failed to fetch petitions' });
+  }
+});
+
+// Admin: Approve or Reject a petition (automatically updates attendance on approve)
+app.post('/api/admin/petitions/:id/review', (req, res) => {
+  try {
+    const petitionId = Number(req.params.id);
+    const { action, approved_status, admin_remark } = req.body;
+
+    if (!['approve', 'reject'].includes(action)) {
+      return res.status(400).json({ error: 'การดำเนินการไม่ถูกต้อง' });
+    }
+
+    const petition = db.prepare('SELECT * FROM student_petitions WHERE id = ?').get(petitionId) as any;
+    if (!petition) {
+      return res.status(404).json({ error: 'ไม่พบคำร้องนี้' });
+    }
+
+    const newStatus = action === 'approve' ? 'approved' : 'rejected';
+    const targetAttendanceStatus = approved_status || petition.requested_status || 'present';
+    const remarkNote = admin_remark ? String(admin_remark).trim() : '';
+
+    if (action === 'approve') {
+      const student = db.prepare('SELECT * FROM students WHERE student_id = ? ORDER BY id DESC LIMIT 1').get(petition.student_id) as any;
+
+      if (petition.petition_type === 'activity' && petition.session_id) {
+        const session = db.prepare('SELECT * FROM sessions WHERE id = ?').get(petition.session_id) as any;
+        const existingAtt = db.prepare(
+          'SELECT id FROM attendances WHERE session_id = ? AND student_id = ?'
+        ).get(petition.session_id, petition.student_id);
+
+        if (!existingAtt && student && session) {
+          const attendedAt = new Date().toISOString();
+          db.prepare(`
+            INSERT INTO attendances (
+              session_id, prefix, first_name, last_name, student_id, major, class_year, major_code, room,
+              attended_at, academic_year, term, level, year, major_name
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            petition.session_id,
+            student.prefix || '',
+            student.first_name,
+            student.last_name,
+            petition.student_id,
+            `${student.year}${student.major_code}${student.room}`,
+            student.year,
+            student.major_code,
+            student.room,
+            attendedAt,
+            session.academic_year,
+            session.term,
+            student.level,
+            student.year,
+            student.major_name
+          );
+
+          syncToGoogleSheets(session, {
+            session_id: petition.session_id,
+            prefix: student.prefix || '',
+            first_name: student.first_name,
+            last_name: student.last_name,
+            student_id: petition.student_id,
+            class_year: student.year,
+            major_code: student.major_code,
+            room: student.room,
+            attended_at: attendedAt,
+            academic_year: session.academic_year,
+            term: session.term,
+            level: student.level,
+            year: student.year,
+            major_name: student.major_name
+          });
+        }
+
+        const remarkText = `อนุมัติคำร้อง${remarkNote ? ': ' + remarkNote : ''}`;
+        db.prepare(`
+          INSERT OR REPLACE INTO attendance_remarks (session_id, student_id, remark)
+          VALUES (?, ?, ?)
+        `).run(petition.session_id, petition.student_id, remarkText);
+      } else if (petition.petition_type === 'assembly' && petition.target_date) {
+        const todaySession = getOrCreateTodayAssemblySession();
+        const existingAsm = db.prepare(
+          'SELECT id FROM assembly_attendances WHERE date = ? AND student_id = ?'
+        ).get(petition.target_date, petition.student_id) as any;
+
+        const asmRemark = `อนุมัติคำร้อง (${targetAttendanceStatus === 'leave' ? 'ลา' : 'ทันเวลา'})${remarkNote ? ': ' + remarkNote : ''}`;
+        if (existingAsm) {
+          db.prepare(`
+            UPDATE assembly_attendances SET status = ?, remark = ? WHERE id = ?
+          `).run(targetAttendanceStatus, asmRemark, existingAsm.id);
+        } else if (student) {
+          db.prepare(`
+            INSERT INTO assembly_attendances (
+              assembly_session_id, date, student_id, prefix, first_name, last_name,
+              level, year, major_name, major_code, room, status, remark, attended_at,
+              academic_year, term, matched_location
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            todaySession.id,
+            petition.target_date,
+            petition.student_id,
+            student.prefix || '',
+            student.first_name,
+            student.last_name,
+            student.level || 'ปวช',
+            student.year || '1',
+            student.major_name || '',
+            student.major_code || '',
+            student.room || '1',
+            targetAttendanceStatus,
+            asmRemark,
+            new Date().toISOString(),
+            petition.academic_year,
+            petition.term,
+            'อนุมัติคำร้องโดยแอดมิน'
+          );
+        }
+      }
+    }
+
+    db.prepare(`
+      UPDATE student_petitions
+      SET status = ?, admin_remark = ?, reviewed_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(newStatus, remarkNote || null, petitionId);
+
+    const updated = db.prepare('SELECT * FROM student_petitions WHERE id = ?').get(petitionId);
+    res.json({ success: true, petition: updated });
+  } catch (error) {
+    console.error('Error reviewing petition:', error);
+    res.status(500).json({ error: 'เกิดข้อผิดพลาดในการดำเนินการคำร้อง' });
+  }
+});
+
 app.listen(PORT, () => {
   console.log(`Server is running on http://localhost:${PORT}`);
 });

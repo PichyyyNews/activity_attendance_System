@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, NavLink, Link, Outlet, Navigate } from 'react-router-dom';
 import axios from 'axios';
-import { Settings, LayoutDashboard, Calendar, Menu, X, ArrowRight, FileSpreadsheet, ClipboardCheck, Users, Plus, ShieldAlert, Clock, Contact } from 'lucide-react';
+import { Settings, LayoutDashboard, Calendar, Menu, X, ArrowRight, FileSpreadsheet, ClipboardCheck, Users, Plus, ShieldAlert, Clock, Contact, FileText } from 'lucide-react';
 
 // Set up global axios default header for Admin authorization
 const savedPin = sessionStorage.getItem('admin_pin');
@@ -14,6 +14,7 @@ import AdminSessions from './pages/admin/Sessions';
 import AdminAttendanceList from './pages/admin/AttendanceList';
 import AdminStudents from './pages/admin/Students';
 import IndividualStudents from './pages/admin/IndividualStudents';
+import AdminPetitions from './pages/admin/Petitions';
 import AdminSystemLogs from './pages/admin/SystemLogs';
 import AssemblyDashboard from './pages/admin/AssemblyDashboard';
 import AssemblySettings from './pages/admin/AssemblySettings';
@@ -21,6 +22,7 @@ import AssemblyAttendance from './pages/admin/AssemblyAttendance';
 import UserScanForm from './pages/UserScanForm';
 import UserAssemblyScan from './pages/UserAssemblyScan';
 import UserDashboard from './pages/UserDashboard';
+import UserPetition from './pages/UserPetition';
 import NotFound from './pages/NotFound';
 import ErrorBoundary from './components/ErrorBoundary';
 
@@ -254,6 +256,7 @@ function AdminLayout() {
       items: [
         { to: '/admin/students', label: 'รายชื่อนักเรียน', icon: Users },
         { to: '/admin/individual', label: 'รายบุคคล', icon: Contact },
+        { to: '/admin/petitions', label: 'คำร้องนักศึกษา', icon: FileText },
         { to: '/admin/systemlog', label: 'บันทึกระบบ', icon: ShieldAlert },
         { to: '/admin/settings', label: 'ตั้งค่าระบบกลาง', icon: Settings },
       ]
@@ -605,6 +608,7 @@ function App() {
           <Route path="/scan" element={<UserScanForm />} />
           <Route path="/assembly/scan/:token" element={<UserAssemblyScan />} />
           <Route path="/assembly/scan" element={<UserAssemblyScan />} />
+          <Route path="/petition" element={<UserPetition />} />
 
           {/* Admin Routes */}
           <Route path="/admin" element={<AdminLayout />}>
@@ -612,6 +616,7 @@ function App() {
             <Route path="sessions" element={<AdminSessions />} />
             <Route path="students" element={<AdminStudents />} />
             <Route path="individual" element={<IndividualStudents />} />
+            <Route path="petitions" element={<AdminPetitions />} />
             <Route path="attendance" element={<AdminAttendanceList />} />
             <Route path="systemlog" element={<AdminSystemLogs />} />
             <Route path="logs" element={<Navigate to="/admin/systemlog" replace />} />

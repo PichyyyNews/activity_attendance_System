@@ -210,6 +210,15 @@ export default function UserDashboard() {
                 <span>{loading ? 'ค้นหา...' : 'ค้นหาข้อมูล'}</span>
               </button>
             </div>
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-[11px] text-muted">มีปัญหาเช็กชื่อไม่ติดหรือลาป่วย/ลากิจ?</span>
+              <Link
+                to={studentId.trim().length === 11 ? `/petition?id=${studentId.trim()}&mode=${mode}` : `/petition?mode=${mode}`}
+                className="text-xs font-semibold text-primary hover:underline"
+              >
+                ยื่นคำร้องแก้ไขสถานะ →
+              </Link>
+            </div>
           </div>
         </form>
 

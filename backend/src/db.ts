@@ -13,6 +13,11 @@ if (!fs.existsSync(uploadsDir)) {
     fs.mkdirSync(uploadsDir, { recursive: true });
 }
 
+const petitionsUploadsDir = path.join(__dirname, '../uploads/petitions');
+if (!fs.existsSync(petitionsUploadsDir)) {
+    fs.mkdirSync(petitionsUploadsDir, { recursive: true });
+}
+
 const dbFile = path.join(dataDir, 'database.sqlite');
 const backupsDir = path.join(dataDir, 'backups');
 
@@ -806,5 +811,40 @@ try {
 } catch (error) {
   console.error('Error seeding assembly_settings:', error);
 }
+
+// Student Petitions / Appeals Table
+db.exec(`
+  CREATE TABLE IF NOT EXISTS student_petitions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id TEXT NOT NULL,
+    prefix TEXT,
+    first_name TEXT NOT NULL,
+    last_name TEXT NOT NULL,
+    level TEXT,
+    year TEXT,
+    major_name TEXT,
+    major_code TEXT,
+    room TEXT,
+    academic_year TEXT NOT NULL,
+    term TEXT NOT NULL,
+    petition_type TEXT NOT NULL,
+    session_id INTEGER,
+    target_date TEXT,
+    target_title TEXT,
+    original_status TEXT,
+    requested_status TEXT DEFAULT 'present',
+    reason_category TEXT,
+    reason_text TEXT NOT NULL,
+    attachment_path TEXT,
+    attachment_name TEXT,
+    attachment_mime TEXT,
+    status TEXT DEFAULT 'pending',
+    admin_remark TEXT,
+    reviewed_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS idx_petitions_student ON student_petitions(student_id);
+  CREATE INDEX IF NOT EXISTS idx_petitions_status ON student_petitions(status);
+`);
 
 export default db;
